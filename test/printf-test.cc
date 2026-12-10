@@ -1,6 +1,6 @@
 // Formatting library for C++ - printf tests
 //
-// Copyright (c) 2012 - present, Victor Zverovich
+// Copyright (c) 2012 - present, Victor Zverovich and {fmt} contributors
 // All rights reserved.
 //
 // For the license information refer to format.h.
@@ -9,7 +9,6 @@
 
 #include <cctype>
 #include <climits>
-#include <cstring>
 
 #include "fmt/xchar.h"  // DEPRECATED!
 #include "gtest-extra.h"
@@ -47,6 +46,14 @@ auto test_sprintf(fmt::basic_string_view<wchar_t> format, const Args&... args)
 
 TEST(printf_test, no_args) { EXPECT_EQ("test", test_sprintf("test")); }
 
+TEST(printf_test, trailing_percent) {
+  EXPECT_THROW_MSG(test_sprintf("%"), format_error, "invalid format string");
+  EXPECT_THROW_MSG(test_sprintf("hello%"), format_error,
+                   "invalid format string");
+  EXPECT_THROW_MSG(test_sprintf("%1$d%", 1, 2), format_error,
+                   "invalid format string");
+}
+
 TEST(printf_test, escape) {
   EXPECT_EQ("%", test_sprintf("%%"));
   EXPECT_EQ("before %", test_sprintf("before %%"));
@@ -77,8 +84,6 @@ TEST(printf_test, number_is_too_big_in_arg_index) {
 }
 
 TEST(printf_test, switch_arg_indexing) {
-  EXPECT_THROW_MSG(test_sprintf("%1$d%", 1, 2), format_error,
-                   "cannot switch from manual to automatic argument indexing");
   EXPECT_THROW_MSG(test_sprintf(format("%1$d%{}d", big_num), 1, 2),
                    format_error, "number is too big");
   EXPECT_THROW_MSG(test_sprintf("%1$d%d", 1, 2), format_error,
@@ -109,6 +114,17 @@ TEST(printf_test, invalid_arg_index) {
   EXPECT_THROW_MSG(test_sprintf("%2$", 42), format_error, "argument not found");
   EXPECT_THROW_MSG(test_sprintf(format("%{}$d", big_num), 42), format_error,
                    "argument not found");
+}
+
+TEST(printf_test, zero_positional_width_precision) {
+  // A '0' positional index for a '*' width or precision must be rejected. Use
+  // enough arguments to exercise the unpacked argument storage path.
+  EXPECT_THROW_MSG(test_sprintf("%*0$d", 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12,
+                                13, 14, 15, 16),
+                   format_error, "argument not found");
+  EXPECT_THROW_MSG(test_sprintf("%.*0$d", 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12,
+                                13, 14, 15, 16),
+                   format_error, "argument not found");
 }
 
 TEST(printf_test, default_align_right) {
@@ -153,6 +169,14 @@ TEST(printf_test, plus_flag) {
   // '+' flag and space flag are both ignored for non-numeric types.
   EXPECT_PRINTF("x", "%+ c", 'x');
   EXPECT_PRINTF("x", "% +c", 'x');
+
+  // '+' flag is ignored for unsigned conversions.
+  EXPECT_PRINTF("42", "%+u", 42);
+  EXPECT_PRINTF("42", "%+o", 042);
+  EXPECT_PRINTF("2a", "%+x", 0x2a);
+  EXPECT_PRINTF("2A", "%+X", 0x2a);
+  EXPECT_PRINTF("0x002a", "%+#06x", 0x2a);
+  EXPECT_PRINTF("", "%+.0u", 0);
 }
 
 TEST(printf_test, minus_flag) {
@@ -183,6 +207,10 @@ TEST(printf_test, space_flag) {
 
   // ' ' flag is ignored for non-numeric types.
   EXPECT_PRINTF("x", "% c", 'x');
+
+  // ' ' flag is ignored for unsigned conversions.
+  EXPECT_PRINTF("42", "% u", 42);
+  EXPECT_PRINTF("0002a", "% 05x", 0x2a);
 }
 
 TEST(printf_test, hash_flag) {
@@ -260,6 +288,37 @@ TEST(printf_test, int_precision) {
   EXPECT_PRINTF("0x00042   ", "%-#10.5x", 0x42);
   EXPECT_PRINTF("00042  ", "%-7.5o", 042);
   EXPECT_PRINTF("00042     ", "%-#10.5o", 042);
+
+  EXPECT_THROW_MSG(test_sprintf(format("%.{}d", big_num), 42), format_error,
+                   "number is too big");
+  EXPECT_THROW_MSG(test_sprintf("%.999999999999999999999999f", 1.0),
+                   format_error, "number is too big");
+}
+
+// C99 7.21.6.1: the result of converting a zero value with a precision of zero
+// is no characters.
+TEST(printf_test, zero_int_with_zero_precision) {
+  EXPECT_PRINTF("", "%.0d", 0);
+  EXPECT_PRINTF("", "%.d", 0);
+  EXPECT_PRINTF("", "%.0o", 0);
+  EXPECT_PRINTF("", "%.0x", 0);
+
+  // '#' forces a single '0' for octal, but has no effect on other conversions.
+  EXPECT_PRINTF("0", "%#.0o", 0);
+  EXPECT_PRINTF("0", "%#.0hho", 256);
+  EXPECT_PRINTF("", "%#.0x", 0);
+
+  // The sign, space and width still apply.
+  EXPECT_PRINTF("+", "%+.0d", 0);
+  EXPECT_PRINTF(" ", "% .0d", 0);
+  EXPECT_PRINTF("     ", "%5.0d", 0);
+  EXPECT_PRINTF("     ", "%05.0d", 0);
+  EXPECT_PRINTF("    0", "%#5.0o", 0);
+  EXPECT_PRINTF("0    ", "%#-5.0o", 0);
+
+  // A nonzero value or a nonzero precision is unaffected.
+  EXPECT_PRINTF("-42", "%.0d", -42);
+  EXPECT_PRINTF("0", "%.1d", 0);
 }
 
 TEST(printf_test, float_precision) {
@@ -284,6 +343,8 @@ TEST(printf_test, ignore_precision_for_non_numeric_arg) {
 TEST(printf_test, dynamic_precision) {
   EXPECT_EQ("00042", test_sprintf("%.*d", 5, 42));
   EXPECT_EQ("42", test_sprintf("%.*d", -5, 42));
+  EXPECT_EQ("0", test_sprintf("%.*d", -1, 0));
+  EXPECT_EQ("+0", test_sprintf("%+.*d", -1, 0));
   EXPECT_THROW_MSG(test_sprintf("%.*d", 5.0, 42), format_error,
                    "precision is not integer");
   EXPECT_THROW_MSG(test_sprintf("%.*d"), format_error, "argument not found");
@@ -305,24 +366,32 @@ TEST(printf_test, positional_width) {
   EXPECT_THROW_MSG(test_sprintf("%2$*1$d"), format_error, "argument not found");
   EXPECT_THROW_MSG(test_sprintf("%2$*1$d", big_num, 42), format_error,
                    "number is too big");
+  EXPECT_THROW_MSG(test_sprintf(format("%2$*{}$d", big_num), 5, 42),
+                   format_error, "argument not found");
 }
 
 TEST(printf_test, positional_precision) {
   EXPECT_EQ("00042", test_sprintf("%2$.*1$d", 5, 42));
   EXPECT_EQ("42", test_sprintf("%2$.*1$d", -5, 42));
+  EXPECT_EQ("0", test_sprintf("%2$.*1$d", -1, 0));
+  EXPECT_EQ("+0", test_sprintf("%2$+.*1$d", -1, 0));
   EXPECT_EQ("Hell", test_sprintf("%2$.*1$s", 4, "Hello"));
   EXPECT_THROW_MSG(test_sprintf("%2$.*1$d", 5.0, 42), format_error,
                    "precision is not integer");
-  EXPECT_THROW_MSG(test_sprintf("%2$.*1$d"), format_error, "argument not found");
+  EXPECT_THROW_MSG(test_sprintf("%2$.*1$d"), format_error,
+                   "argument not found");
   EXPECT_THROW_MSG(test_sprintf("%2$.*1$d", big_num, 42), format_error,
                    "number is too big");
+  EXPECT_THROW_MSG(test_sprintf(format("%2$.*{}$d", big_num), 5, 42),
+                   format_error, "argument not found");
 }
 
 TEST(printf_test, positional_width_and_precision) {
   EXPECT_EQ("  00042", test_sprintf("%3$*1$.*2$d", 7, 5, 42));
   EXPECT_EQ("     ab", test_sprintf("%3$*1$.*2$s", 7, 2, "abcdef"));
   EXPECT_EQ("  00042", test_sprintf("%3$*1$.*2$x", 7, 5, 0x42));
-  EXPECT_EQ("100.4400000", test_sprintf("%6$-*5$.*4$f%3$s%2$s%1$s", "", "", "", 7, 4, 100.44));
+  EXPECT_EQ("100.4400000",
+            test_sprintf("%6$-*5$.*4$f%3$s%2$s%1$s", "", "", "", 7, 4, 100.44));
 }
 
 template <typename T> struct make_signed {
@@ -484,6 +553,11 @@ TEST(printf_test, string) {
   const char* null_str = nullptr;
   EXPECT_PRINTF("(null)", "%s", null_str);
   EXPECT_PRINTF("    (null)", "%10s", null_str);
+  // A precision truncates "(null)" as it would any other string.
+  EXPECT_PRINTF("", "%.0s", null_str);
+  EXPECT_PRINTF("(nu", "%.3s", null_str);
+  EXPECT_PRINTF("(null)", "%.6s", null_str);
+  EXPECT_PRINTF("       (nu", "%10.3s", null_str);
 }
 
 TEST(printf_test, pointer) {
@@ -491,12 +565,12 @@ TEST(printf_test, pointer) {
   void* p = &n;
   EXPECT_PRINTF(fmt::format("{}", p), "%p", p);
   p = nullptr;
-  EXPECT_PRINTF("(nil)", "%p", p);
-  EXPECT_PRINTF("     (nil)", "%10p", p);
+  EXPECT_PRINTF("0x0", "%p", p);
+  EXPECT_PRINTF("       0x0", "%10p", p);
   const char* s = "test";
   EXPECT_PRINTF(fmt::format("{:p}", s), "%p", s);
   const char* null_str = nullptr;
-  EXPECT_PRINTF("(nil)", "%p", null_str);
+  EXPECT_PRINTF("0x0", "%p", null_str);
 }
 
 enum test_enum { answer = 42 };
@@ -543,7 +617,7 @@ TEST(printf_test, check_format_string_regression) {
 }
 
 TEST(printf_test, fixed_large_exponent) {
-  EXPECT_EQ("1000000000000000000000", fmt::sprintf("%.*f", -13, 1e21));
+  EXPECT_EQ("1000000000000000000000.000000", fmt::sprintf("%.*f", -13, 1e21));
 }
 
 TEST(printf_test, make_printf_args) {
@@ -554,4 +628,9 @@ TEST(printf_test, make_printf_args) {
   EXPECT_EQ(L"[42] something happened",
             fmt::vsprintf(fmt::basic_string_view<wchar_t>(L"[%d] %s happened"),
                           {fmt::make_printf_args<wchar_t>(n, L"something")}));
+}
+
+TEST(printf_test, trailing_percent_non_nul_terminated) {
+  auto p = std::unique_ptr<char>(new char('%'));
+  EXPECT_THROW(fmt::sprintf(fmt::string_view(p.get(), 1)), format_error);
 }
